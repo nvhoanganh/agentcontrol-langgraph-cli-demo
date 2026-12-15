@@ -1,0 +1,105 @@
+name: AgentControl live demo smoke
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency: launchdarkly-demo-provision
+
+jobs:
+  smoke:
+    if: github.repository == 'nvhoanganh/agentcontrol-langgraph-cli-demo' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the CLI
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -e '.[live]'
+      - name: Serve the new demo baselines in the verified demo environment
+        env:
+          LD_TOKEN: ${{ secrets.LAUNCHDARKLY_ACCESS_TOKEN }}
+          LD_SDK_KEY: ${{ secrets.LAUNCHDARKLY_SDK_KEY }}
+        run: |
+          python3 - <<'PY'
+          import hmac
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          open_url = urllib.request.build_opener(NoRedirect()).open
+          base = "https://app.launchdarkly.com/api/v2/projects/launch-darkly-demo/"
+          token, key = os.environ["LD_TOKEN"], os.environ["LD_SDK_KEY"]
+          if not token or not key:
+              raise SystemExit("LaunchDarkly Actions secrets are missing.")
+
+          def request(path, body=None):
+              headers = {"Authorization": token, "Accept": "application/json"}
+              if body is not None:
+                  headers["Content-Type"] = "application/json; domain-model=launchdarkly.semanticpatch"
+              req = urllib.request.Request(
+                  base + path, headers=headers, method="PATCH" if body is not None else "GET",
+                  data=json.dumps(body).encode() if body is not None else None,
+              )
+              try:
+                  with open_url(req, timeout=20) as response:
+                      raw = response.read()
+                      return json.loads(raw) if raw else {}
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit(f"LaunchDarkly {req.method} {path} failed (HTTP {exc.code}).") from None
+
+          env = request("environments/production")
+          sdk = env.get("apiKey")
+          if env.get("key") != "production" or not isinstance(sdk, str) or not hmac.compare_digest(sdk, key):
+              raise SystemExit("SDK key does not match the authorized demo environment.")
+
+          updates = []
+          for role in ("router", "shipment", "orders", "brand"):
+              path = "ai-configs/seller-demo-" + role
+              config = request(path)
+              if config.get("key") != "seller-demo-" + role or "seller-demo" not in config.get("tags", []):
+                  raise SystemExit("Not a verified demo config; stopping.")
+              versions = request(path + "/variations/baseline").get("items", [])
+              variations = [
+                  v for v in versions if v.get("state") == "published"
+                  and v.get("key") == "baseline" and v.get("modelConfigKey") == "seller-demo-openai"
+              ]
+              if len(variations) != 1 or not variations[0].get("_id"):
+                  raise SystemExit(f"Could not identify the {role} OpenAI baseline.")
+              updates.append((path, variations[0]["_id"]))
+          for path, variation_id in updates:
+              request(path + "/targeting", {
+                  "environmentKey": "production",
+                  "comment": "Serve the Terraform-created OpenAI baseline in this demo-only environment.",
+                  "instructions": [{
+                      "kind": "updateFallthroughVariationOrRollout",
+                      "variationId": variation_id,
+                  }],
+              })
+          print("Set all four demo baselines in the authorized environment.")
+          PY
+      - name: Test both live specialist routes and the outcome action
+        env:
+          LAUNCHDARKLY_SDK_KEY: ${{ secrets.LAUNCHDARKLY_SDK_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$OPENAI_API_KEY" ]; then echo "OpenAI Actions secret missing."; exit 1; fi
+          tmp="$(mktemp)"
+          trap 'rm -f -- "$tmp"' EXIT
+          printf '%s\n' 'Track shipment DEMO-1042' '/resolved' 'How many orders were returned in the last seven days?' '/resolved' '/quit' \
+            | .venv/bin/python -m seller_demo --live --seller "ci-demo-seller-$GITHUB_RUN_ID" --trace 2>&1 | tee "$tmp"
+          grep -Fq 'tool=lookup_shipment found=True' "$tmp"
+          grep -Fq 'tool=get_order_analytics found=True' "$tmp"
+          grep -Fq '[specialist=shipment review=pass]' "$tmp"
+          grep -Fq '[specialist=orders review=pass]' "$tmp"
+          test "$(grep -Fc 'Resolution recorded.' "$tmp")" -eq 2
+          echo "Both tools ran, both answers passed brand review, and both outcome calls queued."
