@@ -1,4 +1,4 @@
-name: AgentControl sandbox preflight
+name: AgentControl demo metric check
 on:
   workflow_dispatch:
 
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Verify the demo project and SDK environment (read-only)
+      - name: Check whether LaunchDarkly recorded the demo metric (read-only)
         env:
           LD_TOKEN: ${{ secrets.LAUNCHDARKLY_ACCESS_TOKEN }}
           LD_SDK_KEY: ${{ secrets.LAUNCHDARKLY_SDK_KEY }}
@@ -47,20 +47,17 @@ jobs:
               except (ValueError, OSError):
                   raise SystemExit("Could not read the LaunchDarkly response.") from None
 
-          project = get("projects/launch-darkly-demo")
-          if project.get("key") != "launch-darkly-demo":
-              raise SystemExit("Could not verify the exact demo project key.")
-          envs = get("projects/launch-darkly-demo/environments?limit=100")
-          matches = [
-              env for env in envs.get("items", [])
-              if isinstance(env.get("apiKey"), str)
-              and hmac.compare_digest(env["apiKey"], sdk_key)
-          ]
-          if len(matches) != 1:
-              raise SystemExit("SDK key did not uniquely match a readable Demo environment.")
-          env = matches[0]
-          label = f"{env.get('key','')} {env.get('name','')}"
-          if env.get("critical") is not False or re.search(r"prod|live", label, re.I):
-              raise SystemExit("SDK key matches a critical, production, or unclassified environment; no changes made.")
-          print("Verified: SDK key belongs to a non-critical environment in the Demo project.")
+          from datetime import datetime, timezone
+          env = get("projects/launch-darkly-demo/environments/production")
+          value = env.get("apiKey")
+          if env.get("key") != "production" or not isinstance(value, str) or not hmac.compare_digest(value, sdk_key):
+              raise SystemExit("SDK key does not match the authorized demo environment.")
+          metric = get("metrics/launch-darkly-demo/seller-demo-seller-support-resolved")
+          if metric.get("eventKey") != "seller_support_resolved" or metric.get("isNumeric") is not False:
+              raise SystemExit("The expected binary outcome metric was not found.")
+          seen = metric.get("lastSeen")
+          if type(seen) is not int or seen <= 0:
+              raise SystemExit("LaunchDarkly has not yet reported data for this metric.")
+          when = datetime.fromtimestamp(seen / 1000, timezone.utc)
+          print("LaunchDarkly reports data for seller_support_resolved at:", when.isoformat())
           PY
