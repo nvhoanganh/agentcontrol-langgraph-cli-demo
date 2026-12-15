@@ -93,6 +93,30 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$OPENAI_API_KEY" ]; then echo "OpenAI Actions secret missing."; exit 1; fi
+          # Wait for the server SDK stream to see the targeting changes before testing.
+          .venv/bin/python - <<'PY'
+          import os
+          import time
+          from seller_demo.adapters import KEYS, Live
+
+          live = Live(os.environ["LAUNCHDARKLY_SDK_KEY"], None, "ci-demo-readiness", "baseline", False)
+          try:
+              for attempt in range(12):
+                  ready = []
+                  for role, key in KEYS.items():
+                      config = live.ai.agent_config(key, live.context)
+                      ok = bool(config.enabled and config.instructions and config.provider and config.model)
+                      if ok:
+                          ready.append(role)
+                  if len(ready) == len(KEYS):
+                      print("All four AgentControl configs are visible to the SDK.")
+                      break
+                  time.sleep(5)
+              else:
+                  raise SystemExit(f"SDK did not receive all enabled demo configs. Ready roles: {', '.join(ready) or 'none'}.")
+          finally:
+              live.close()
+          PY
           tmp="$(mktemp)"
           trap 'rm -f -- "$tmp"' EXIT
           printf '%s\n' 'Track shipment DEMO-1042' '/resolved' 'How many orders were returned in the last seven days?' '/resolved' '/quit' \
