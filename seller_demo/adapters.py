@@ -26,7 +26,7 @@ class Offline:
 
     def generate(self, role: Role, payload: dict) -> str:
         if role == "brand":
-            return json.dumps({"approved": True, "answer": payload["draft"]})
+            return payload["draft"]
         q = payload["question"].lower()
         if any(term in q for term in ("order", "return", "how many", "analytics")):
             return "orders"

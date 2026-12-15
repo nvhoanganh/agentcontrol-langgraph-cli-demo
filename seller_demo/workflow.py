@@ -11,12 +11,6 @@ Route = Literal["shipment", "orders"]
 History = list[tuple[str, str]]
 SAFE_REPLY = "I couldn’t verify an answer for this request. Please contact seller support."
 @dataclass(frozen=True)
-class Review:
-    approved: bool
-    answer: str
-
-
-@dataclass(frozen=True)
 class SpecialistAnswer:
     draft: str
     evidence: dict
@@ -29,7 +23,7 @@ class Backend(Protocol):
     def close(self) -> None: ...
 
 
-# A turn accepts only the seller question and recent approved history.
+# A turn accepts only the seller question and recent conversation history.
 # The graph adds route, tool evidence and the final answer to its private state.
 class Input(TypedDict):
     question: str
@@ -41,25 +35,10 @@ class State(Input, total=False):
     draft: str
     evidence: dict
     answer: str
-    approved: bool
-
-
-def parse_review(raw: str) -> Review:
-    """Invalid or vetoed review must never expose the specialist draft."""
-    try:
-        item = json.loads(raw)
-    except json.JSONDecodeError:
-        return Review(False, SAFE_REPLY)
-    if not isinstance(item, dict) or item.get("approved") is not True:
-        return Review(False, SAFE_REPLY)
-    answer = item.get("answer")
-    if not isinstance(answer, str) or not answer.strip() or len(answer) > 2500:
-        return Review(False, SAFE_REPLY)
-    return Review(True, answer.strip())
 
 
 def build_graph(backend: Backend):
-    """Run exactly one specialist, then review its draft before returning it."""
+    """Run exactly one specialist, then polish its draft before returning it."""
 
     def route(state: State) -> dict:
         result = backend.generate("router", {
@@ -81,13 +60,17 @@ def build_graph(backend: Backend):
         return run
 
     def review(state: State) -> dict:
-        # Give the reviewer the same tool evidence the specialist saw. The CLI
-        # prints only the reviewer-approved text, never the original draft.
-        verdict = parse_review(backend.generate("brand", {
+        # Brand Voice writes the final response; there is no approval gate.
+        answer = backend.generate("brand", {
             "question": state["question"], "history": state["history"],
             "tool_result": state["evidence"], "draft": state["draft"],
-        }))
-        return {"answer": verdict.answer, "approved": verdict.approved}
+        }).strip()
+        # Existing AgentControl configs may still wrap the answer in JSON.
+        if answer.startswith("{"):
+            answer = json.loads(answer)["answer"]
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("Brand Voice returned an empty answer")
+        return {"answer": answer.strip()}
 
     graph = StateGraph(State, input_schema=Input)
     graph.add_node("orchestrator", route)

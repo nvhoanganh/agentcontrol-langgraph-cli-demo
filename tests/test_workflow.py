@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from seller_demo.adapters import Offline
 from seller_demo.cli import chat
-from seller_demo.workflow import SAFE_REPLY, build_graph, parse_review
+from seller_demo.workflow import SAFE_REPLY, build_graph
 
 
 class Recording(Offline):
@@ -21,7 +21,7 @@ class Recording(Offline):
     def generate(self, role, payload):
         self.calls.append(role)
         if role == self.fail:
-            return "invalid"
+            return "" if role == "brand" else "invalid"
         return super().generate(role, payload)
 
 
@@ -30,7 +30,6 @@ class WorkflowTests(unittest.TestCase):
         model = Recording()
         turn = build_graph(model).invoke({"question": "Track DEMO-1042", "history": []})
         self.assertEqual(model.calls, ["router", "shipment", "brand"])
-        self.assertTrue(turn["approved"])
         self.assertIn("Central hub", turn["answer"])
 
     def test_analytics_invokes_one_specialist_then_reviewer(self):
@@ -39,11 +38,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(model.calls, ["router", "orders", "brand"])
         self.assertIn("23 orders", turn["answer"])
 
-    def test_veto_does_not_leak_draft(self):
-        model = Recording(fail="brand")
-        turn = build_graph(model).invoke({"question": "Track DEMO-1042", "history": []})
-        self.assertFalse(turn["approved"])
-        self.assertEqual(turn["answer"], SAFE_REPLY)
+    def test_empty_brand_response_fails(self):
+        with self.assertRaises(ValueError):
+            build_graph(Recording(fail="brand")).invoke({"question": "Track DEMO-1042", "history": []})
 
     def test_invalid_route_never_invokes_specialist(self):
         model = Recording(fail="router")
@@ -51,11 +48,12 @@ class WorkflowTests(unittest.TestCase):
             build_graph(model).invoke({"question": "hello", "history": []})
         self.assertEqual(model.calls, ["router"])
 
-    def test_review_uses_reviewer_text_not_draft(self):
-        self.assertEqual(parse_review('{"approved":true,"answer":"Edited."}').answer, "Edited.")
-        for bad in ('{"approved":"true","answer":"unsafe"}', '{"approved":false,"answer":"unsafe"}', '{"approved":true,"answer":"   "}', "[]"):
-            with self.subTest(bad=bad):
-                self.assertEqual(parse_review(bad).answer, SAFE_REPLY)
+    def test_brand_rewrite_is_the_final_answer(self):
+        class Rewrite(Recording):
+            def generate(self, role, payload):
+                return "Rewritten response." if role == "brand" else super().generate(role, payload)
+        turn = build_graph(Rewrite()).invoke({"question": "Track DEMO-1042", "history": []})
+        self.assertEqual(turn["answer"], "Rewritten response.")
 
     def test_only_explicit_resolution_emits_once_per_answer(self):
         model = Recording()
@@ -66,7 +64,7 @@ class WorkflowTests(unittest.TestCase):
             chat(model)
         self.assertEqual(model.events, [("seller_support_resolved", "shipment")])
 
-    def test_vetoed_answer_cannot_emit_resolution(self):
+    def test_failed_answer_cannot_emit_resolution(self):
         model = Recording(fail="brand")
         buf = io.StringIO()
         with patch("builtins.input", side_effect=["Track DEMO-1042", "/resolved", "/quit"]), contextlib.redirect_stdout(buf):

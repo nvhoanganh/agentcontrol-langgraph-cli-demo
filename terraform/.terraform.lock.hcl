@@ -5,6 +5,7 @@ provider "registry.terraform.io/launchdarkly/launchdarkly" {
   version     = "3.4.0"
   constraints = "3.4.0"
   hashes = [
+    "h1:0SpgDH7H89OrQ/AClgj61zRPVEncW2dDFMy2OxUIPao=",
     "h1:P91B9HmBmPAub480roE0Kh6IMzqFi56CWAHSUBGFUdE=",
     "zh:16749e8097d29713440f97e2aba042a4cfbad9f2d99c94485a9fb4623f57b960",
     "zh:207d643696ba5aef85793392904db27358ba457447d084c23ab1791b866fc356",

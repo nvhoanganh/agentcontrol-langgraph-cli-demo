@@ -18,7 +18,7 @@ variable "project_key" {
 
 variable "model_provider" {
   type        = string
-  description = "Model provider for all five demo variations. OpenAI requires no AWS account."
+  description = "Model provider for all demo variations. OpenAI requires no AWS account."
   default     = "openai"
   validation {
     condition     = contains(["openai", "bedrock"], var.model_provider)
@@ -54,6 +54,7 @@ locals {
     shipment_pilot    = { agent = "shipment", key = "pilot", file = "shipment-pilot.txt" }
     orders_baseline   = { agent = "orders", key = "baseline", file = "orders.txt" }
     brand_baseline    = { agent = "brand", key = "baseline", file = "brand.txt" }
+    brand_rude        = { agent = "brand", key = "rude", file = "brand-rude.txt" }
   }
 }
 

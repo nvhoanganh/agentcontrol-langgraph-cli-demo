@@ -9,10 +9,29 @@ from .adapters import Live, Offline, ProviderSetupError
 from .workflow import SAFE_REPLY, History, Route, build_graph
 
 
+def terminal_style(text, code, stream):
+    """Keep redirected output plain and respect the standard NO_COLOR setting."""
+    if stream.isatty() and "NO_COLOR" not in os.environ:
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+class DiagnosticFormatter(logging.Formatter):
+    def format(self, record):
+        label = record.levelname if record.levelno >= logging.WARNING else "DEBUG"
+        text = f"\t[{label}] {record.name} | {record.getMessage()}"
+        return terminal_style(text, "90", sys.stderr)
+
+
+def print_answer(answer):
+    label = terminal_style("Assistant:", "1;36", sys.stdout)
+    print(f"\n{label} {answer}\n", flush=True)
+
+
 def chat(backend, trace=False):
     graph = build_graph(backend)
     history: History = []
-    # Only the latest approved answer can receive one /resolved confirmation.
+    # Only the latest completed answer can receive one /resolved confirmation.
     awaiting_confirmation: Route | None = None
     print("Seller assistant | /resolved = this answer solved my issue | /quit = exit")
     while True:
@@ -27,7 +46,7 @@ def chat(backend, trace=False):
             break
         if question == "/resolved":
             if awaiting_confirmation is None:
-                print("Nothing to record. This needs a new, approved answer.")
+                print("Nothing to record. This needs a new, completed answer.")
                 continue
             try:
                 backend.resolved(awaiting_confirmation)
@@ -47,14 +66,14 @@ def chat(backend, trace=False):
             continue
         except Exception as exc:
             print(f"Turn failed ({type(exc).__name__}).", file=sys.stderr)
-            print(f"Assistant: {SAFE_REPLY}")
+            print_answer(SAFE_REPLY)
             continue
-        print(f"Assistant: {result['answer']}")
         if trace:
-            print(f"[specialist={result['route']} review={'pass' if result['approved'] else 'blocked'}]")
-        if result["approved"]:
-            awaiting_confirmation = result["route"]
-            history = (history + [(question, result["answer"])])[-6:]
+            diagnostic = f"\t[DEBUG] specialist={result['route']} brand=complete"
+            print(terminal_style(diagnostic, "90", sys.stderr), file=sys.stderr, flush=True)
+        print_answer(result['answer'])
+        awaiting_confirmation = result["route"]
+        history = (history + [(question, result["answer"])])[-6:]
 
 
 def main(argv=None):
@@ -62,10 +81,12 @@ def main(argv=None):
     p.add_argument("--live", action="store_true", help="Use LaunchDarkly and the configured LLM provider")
     p.add_argument("--seller", default="demo-seller-001", help="Stable pseudonymous seller key")
     p.add_argument("--cohort", choices=("baseline", "pilot"), default="baseline")
-    p.add_argument("--trace", action="store_true", help="Print routing/review and config/model identifiers")
+    p.add_argument("--trace", action="store_true", help="Print routing/brand and config/model identifiers")
     args = p.parse_args(argv)
     if args.trace:
-        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(DiagnosticFormatter())
+        logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     sdk = os.environ.get("LAUNCHDARKLY_SDK_KEY")
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
     if args.live and not sdk:
