@@ -1,0 +1,108 @@
+name: Provision AgentControl demo
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency: launchdarkly-demo-provision
+
+jobs:
+  provision:
+    if: github.repository == 'nvhoanganh/agentcontrol-langgraph-cli-demo' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_project_key: launch-darkly-demo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: '1.12.2'
+          terraform_wrapper: false
+      - name: Verify exact environment and ensure all project-level keys are unused
+        env:
+          LAUNCHDARKLY_ACCESS_TOKEN: ${{ secrets.LAUNCHDARKLY_ACCESS_TOKEN }}
+          LAUNCHDARKLY_SDK_KEY: ${{ secrets.LAUNCHDARKLY_SDK_KEY }}
+        run: |
+          python3 - <<'PY'
+          import hmac
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          base = "https://app.launchdarkly.com/api/v2/"
+          project = "launch-darkly-demo"
+          prefix = f"projects/{project}/"
+          token = os.environ["LAUNCHDARKLY_ACCESS_TOKEN"]
+          key = os.environ["LAUNCHDARKLY_SDK_KEY"]
+          if not token or not key:
+              raise SystemExit("LaunchDarkly Secrets are missing.")
+          def get(path, allow_missing=False):
+              req = urllib.request.Request(base + path, headers={"Authorization": token, "Accept": "application/json"})
+              try:
+                  with opener.open(req, timeout=15) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as e:
+                  if allow_missing and e.code == 404:
+                      return None
+                  raise SystemExit(f"LaunchDarkly request failed (HTTP {e.code}).") from None
+
+          env = get(prefix + "environments/production")
+          sdk = env.get("apiKey")
+          if env.get("key") != "production" or not isinstance(sdk, str) or not hmac.compare_digest(sdk, key):
+              raise SystemExit("SDK key does not match the authorized demo environment.")
+
+          paths = [prefix + "ai-configs/seller-demo-" + role for role in ("router", "shipment", "orders", "brand")]
+          paths += [prefix + "ai-configs/model-configs/seller-demo-openai"]
+          paths += [prefix + "ai-tools/" + key for key in ("lookup_shipment", "get_order_analytics")]
+          paths += [f"metrics/{project}/seller-demo-seller-support-resolved"]
+          for path in paths:
+              if get(path, allow_missing=True) is not None:
+                  raise SystemExit(f"Key already exists: {path.rsplit('/', 1)[1]}. Nothing applied.")
+          print("Verified exact SDK environment and found no existing demo keys.")
+          PY
+      - name: Validate the Terraform configuration
+        working-directory: terraform
+        run: |
+          terraform init -input=false -no-color
+          terraform validate -no-color
+      - name: Apply only a fresh, add-only demo plan
+        working-directory: terraform
+        env:
+          LAUNCHDARKLY_ACCESS_TOKEN: ${{ secrets.LAUNCHDARKLY_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          files="$(mktemp -d)"
+          trap 'rm -rf -- "$files"' EXIT
+          terraform plan -input=false -no-color -out="$files/demo.plan"
+          terraform show -json "$files/demo.plan" > "$files/plan.json"
+          python3 - "$files/plan.json" <<'PY'
+          import collections
+          import json
+          import sys
+          with open(sys.argv[1]) as source:
+              plan = json.load(source)
+          changes = plan["resource_changes"]
+          expected = collections.Counter({
+              "launchdarkly_ai_config": 4, "launchdarkly_ai_config_variation": 5,
+              "launchdarkly_ai_tool": 2, "launchdarkly_model_config": 1,
+              "launchdarkly_metric": 1,
+          })
+          if collections.Counter(c["type"] for c in changes) != expected or any(
+              c["mode"] != "managed" or c["change"]["actions"] != ["create"]
+              or c["change"]["after"]["project_key"] != "launch-darkly-demo"
+              for c in changes
+          ):
+              raise SystemExit("Unexpected plan; no resources were applied.")
+          PY
+          terraform apply -input=false -no-color "$files/demo.plan"
