@@ -47,10 +47,10 @@ jobs:
               except (ValueError, OSError):
                   raise SystemExit("Could not read the LaunchDarkly response.") from None
 
-          project = get("projects/demo")
-          if project.get("key") != "demo":
+          project = get("projects/launch-darkly-demo")
+          if project.get("key") != "launch-darkly-demo":
               raise SystemExit("Could not verify the exact demo project key.")
-          envs = get("projects/demo/environments?limit=100")
+          envs = get("projects/launch-darkly-demo/environments?limit=100")
           matches = [
               env for env in envs.get("items", [])
               if isinstance(env.get("apiKey"), str)
@@ -61,6 +61,6 @@ jobs:
           env = matches[0]
           label = f"{env.get('key','')} {env.get('name','')}"
           if env.get("critical") is not False or re.search(r"prod|live", label, re.I):
-              raise SystemExit("Refusing a critical, production, or unclassified environment.")
+              raise SystemExit("SDK key matches a critical, production, or unclassified environment; no changes made.")
           print("Verified: SDK key belongs to a non-critical environment in the Demo project.")
           PY
