@@ -1,0 +1,14 @@
+{
+  "DEMO-1042": {
+    "shipment_id": "DEMO-1042",
+    "status": "In transit",
+    "last_scan": "Central hub",
+    "delivery_estimate": null
+  },
+  "DEMO-2048": {
+    "shipment_id": "DEMO-2048",
+    "status": "Delivered",
+    "last_scan": "Recipient delivery",
+    "delivery_estimate": null
+  }
+}

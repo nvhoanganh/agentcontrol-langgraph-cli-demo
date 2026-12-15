@@ -1,0 +1,8 @@
+{
+  "last_7_days": {
+    "period": "last 7 days", "orders": 23, "delivered": 18, "in_transit": 4, "returned": 1
+  },
+  "last_30_days": {
+    "period": "last 30 days", "orders": 96, "delivered": 80, "in_transit": 12, "returned": 4
+  }
+}

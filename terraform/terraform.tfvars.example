@@ -1,0 +1,2 @@
+project_key      = "your-non-production-poc-project"
+bedrock_model_id = "us.anthropic.claude-sonnet-4-20250514-v1:0"
