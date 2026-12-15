@@ -1,7 +1,8 @@
-"""Deterministic offline mode and the LaunchDarkly + Amazon Bedrock live adapter."""
+"""Deterministic offline mode and the LaunchDarkly live adapter for OpenAI and Amazon Bedrock."""
 
 import json
 import logging
+import os
 import re
 
 from .tools import TOOL_BY_ROLE, run_tool
@@ -78,8 +79,38 @@ def message_text(result) -> str:
     )
 
 
+class ProviderSetupError(RuntimeError):
+    """A safe, user-facing message about missing provider configuration."""
+
+
+def _create_chat_model(provider: str, model_id: str, params: dict, region: str | None):
+    """Map the active AgentControl provider and model to an inference client."""
+    temperature = float(params.get("temperature", 0))
+    max_tokens = int(params.get("maxTokens", params.get("max_tokens", 600)))
+
+    if provider == "openai":
+        if not os.environ.get("OPENAI_API_KEY"):
+            raise ProviderSetupError("Set OPENAI_API_KEY in your local .env and load it in this shell.")
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(model=model_id, temperature=temperature, max_tokens=max_tokens)
+    if provider == "bedrock":
+        if not region:
+            raise ProviderSetupError("Set AWS_REGION for the Bedrock model or inference profile.")
+        try:
+            from langchain_aws import ChatBedrockConverse
+        except ImportError as exc:
+            raise ProviderSetupError("Install the Bedrock extra: pip install -e '.[live,bedrock]'") from exc
+
+        return ChatBedrockConverse(
+            model_id=model_id, region_name=region,
+            temperature=temperature, max_tokens=max_tokens,
+        )
+    raise ProviderSetupError("Use an AgentControl model config with provider openai or bedrock.")
+
+
 class Live:
-    def __init__(self, sdk_key: str, region: str, seller: str, cohort: str, trace: bool):
+    def __init__(self, sdk_key: str, region: str | None, seller: str, cohort: str, trace: bool):
         from ldai.client import LDAIClient
         from ldclient.client import LDClient
         from ldclient.config import Config
@@ -97,7 +128,6 @@ class Live:
         self.trace = trace
 
     def _prepare(self, role: Role, payload: dict):
-        from langchain_aws import ChatBedrockConverse
         from langchain_core.messages import HumanMessage, SystemMessage
 
         # Evaluate inside the node, not at CLI startup, so a switchback can
@@ -105,19 +135,13 @@ class Live:
         config = self.ai.agent_config(KEYS[role], self.context)
         if not config.enabled or not config.instructions:
             raise RuntimeError(f"AgentControl configuration unavailable: {KEYS[role]}")
-        if config.provider is None or config.provider.name != "bedrock":
-            raise RuntimeError("This example only supports the Bedrock provider.")
-        if config.model is None or not config.model.name:
-            raise RuntimeError("Missing Bedrock model configuration.")
+        if config.provider is None or config.model is None or not config.model.name:
+            raise ProviderSetupError("The AgentControl variation needs a provider and model.")
+        provider = config.provider.name
         params = config.model.to_dict().get("parameters") or {}
-        model = ChatBedrockConverse(
-            model_id=config.model.name,
-            region_name=self.region,
-            temperature=float(params.get("temperature", 0)),
-            max_tokens=int(params.get("maxTokens", params.get("max_tokens", 600))),
-        )
+        model = _create_chat_model(provider, config.model.name, params, config.model.region or self.region)
         if self.trace:
-            logging.info("%s: config=%s, model=%s", role, KEYS[role], config.model.name)
+            logging.info("%s: config=%s, provider=%s, model=%s", role, KEYS[role], provider, config.model.name)
         messages = [
             SystemMessage(content=config.instructions),
             HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
@@ -165,7 +189,10 @@ class Live:
         tool_result = ToolMessage(
             name=allowed, tool_call_id=call["id"], content=json.dumps(evidence),
         )
-        draft_model = model.bind_tools([tool_schema], tool_choice="auto")
+        # OpenAI can explicitly disable additional calls. Bedrock Converse
+        # uses auto; the guard below rejects an unexpected second request.
+        final_tool_choice = "none" if config.provider.name == "openai" else "auto"
+        draft_model = model.bind_tools([tool_schema], tool_choice=final_tool_choice)
         draft = draft_model.invoke([*messages, tool_request, tool_result])
         if draft.tool_calls or draft.invalid_tool_calls:
             raise RuntimeError("Unexpected follow-up tool call")

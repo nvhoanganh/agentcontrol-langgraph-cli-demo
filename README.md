@@ -2,7 +2,7 @@
 
 A Python terminal chat for a **synthetic** seller-support workload. LangGraph owns
 the topology. LaunchDarkly AgentControl owns each node's instructions and model
-settings. Amazon Bedrock performs inference. The CLI never publishes data to or
+settings. OpenAI performs inference by default; Amazon Bedrock is optional. The CLI never publishes data to or
 changes orders in any real seller system.
 
     Seller question
@@ -34,7 +34,7 @@ Follow one seller turn through these files:
 2. [Workflow](seller_demo/workflow.py): chooses one specialist and passes its
    draft and tool evidence to brand review.
 3. [Live adapter](seller_demo/adapters.py): reads the active AgentControl
-   variation, binds its allowed tool to Bedrock, and sends the tool result
+   variation, binds its allowed tool to the configured model, and sends the tool result
    back to get the draft.
 4. [Tool handlers](seller_demo/tools.py): replace the JSON lookup here with
    your authenticated API, not with a change to the graph.
@@ -57,13 +57,13 @@ Try `Track shipment DEMO-1042`, then `/resolved`, then
 exit. In offline mode the same JSON tool handlers run with deterministic routing and responses in
 place of the LLM and AgentControl calls. No telemetry leaves your machine in this mode.
 
-## Live mode: LaunchDarkly + Bedrock
+## Live mode: LaunchDarkly + OpenAI
 
-Use a **dedicated non-production** LaunchDarkly project and environment with
-AgentControl enabled and an AWS development role allowed to invoke your chosen
-Converse-compatible model or inference profile. Some cross-region profiles
-need access to their destination model resources too. Use the normal AWS
-credential chain (for example AWS SSO), not credentials in source.
+Use a **dedicated non-production** LaunchDarkly project with AgentControl
+enabled, a test environment, and an OpenAI API key with model access. The
+Terraform default is **OpenAI / `gpt-4.1-mini`** for all agent variations.
+You do not need an AWS account or AWS credentials. The CLI reads each
+variation's provider and model at runtime rather than hardcoding OpenAI.
 
 1. Install the live dependencies: `python -m pip install -e '.[live]'`.
 2. From the repo root, copy the environment template and fill in your test values:
@@ -78,12 +78,11 @@ credential chain (for example AWS SSO), not credentials in source.
 
    `LAUNCHDARKLY_ACCESS_TOKEN` is a scoped **management** token for Terraform;
    `LAUNCHDARKLY_SDK_KEY` is the server-side key for the test environment and
-   is used by the CLI. The populated `.env` is ignored by Git. Use AWS
-   SSO/profile credentials where possible. No OpenAI key is needed.
-   Copy `terraform/terraform.tfvars.example` to
-   `terraform/terraform.tfvars` and set the test project and your exact
-   Bedrock model ID/profile. The example ID is a US inference profile;
-   select one you can invoke from your AWS region.
+   is used by the CLI. Set `OPENAI_API_KEY` for inference. It is read by
+   the CLI, not by Terraform or LaunchDarkly. The populated `.env` is ignored
+   by Git. Copy `terraform/terraform.tfvars.example` to
+   `terraform/terraform.tfvars` and set your test project key.
+   Leave the provider defaults as-is for OpenAI.
 3. Run and review the plan before applying:
 
    ```sh
@@ -94,13 +93,13 @@ credential chain (for example AWS SSO), not credentials in source.
    ```
 
    Terraform manages all four agent configs, five prompt variations, the
-   Bedrock model configuration, two tool definitions/attachments and the
+   shared model configuration, two tool definitions/attachments and the
    business metric. It does not manage
    environment targeting. In your **test** environment, turn targeting on for
    all four configs and explicitly set each default rule to **Baseline**.
    Do not do this in production.
 4. Check that `LAUNCHDARKLY_SDK_KEY` is from that same test environment and
-   that `AWS_REGION` (or `AWS_DEFAULT_REGION`) is set. The CLI does not
+   `OPENAI_API_KEY` is loaded. The CLI does not
    require the management token. From the repo root:
 
    ```sh
@@ -113,6 +112,17 @@ credential chain (for example AWS SSO), not credentials in source.
    served variation applies on the next turn; the CLI reads each agent config
    at its node, not once at startup. This sample does not pin a config
    snapshot across the entire turn.
+
+### Optional: use Amazon Bedrock instead
+
+Install `python -m pip install -e '.[live,bedrock]'`, set
+`model_provider = "bedrock"` and `bedrock_model_id` in your Terraform variables,
+then review and apply the plan to the PoC project. Set `AWS_REGION` (or
+`AWS_DEFAULT_REGION`) and use a sandbox AWS profile or SSO role with access to
+your supported Converse model or inference profile. You do not need an OpenAI
+key for a Bedrock variation. Check AWS permissions, including any destination
+regions used by a cross-region profile. Review the model replacement and
+variation updates in the plan if switching providers in an existing demo.
 
 ### Show the prompt change and switch back
 
@@ -138,7 +148,7 @@ credential chain (for example AWS SSO), not credentials in source.
 Try `Track DEMO-1042` vs `Track DEMO-2048`, or compare the last 7 and 30
 days. Inspect `--trace` to see which tool was called. In live mode the SDK
 reads the active variation, including its attached tool definition. The app
-binds only that specialist's allowlisted definition to Bedrock, validates and
+binds only that specialist's allowlisted definition to the selected model, validates and
 executes the request locally, then returns a tool-result message to the model.
 The orchestrator and reviewer have no tools. A missing attachment or an
 unexpected tool call fails closed. To replace JSON with an API, swap the
@@ -185,10 +195,10 @@ terraform -chdir=terraform fmt -check
 terraform -chdir=terraform validate
 ```
 
-Without the live extra, the five adapter tests skip. With it, the tests use
-the real LaunchDarkly Python SDK with local TestData and a mocked Bedrock
-client. They exercise updated prompt evaluation, attached tool calls, model settings, and the
-sanitized metric call without contacting a real account.
+The offline tests need no provider credentials. With the live extras, the
+suite uses the LaunchDarkly Python SDK with local TestData, a mocked OpenAI
+HTTP transport and a mocked Bedrock client. It checks prompt refresh, tool
+dispatch and business-event wiring without contacting a real account.
 
 References: [LangGraph and AgentControl](https://launchdarkly.com/docs/guides/agentcontrol/langgraph),
 [Amazon Bedrock with AgentControl](https://launchdarkly.com/docs/guides/agentcontrol/getting-started-bedrock),

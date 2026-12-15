@@ -1,2 +1,6 @@
-project_key      = "your-non-production-poc-project"
-bedrock_model_id = "us.anthropic.claude-sonnet-4-20250514-v1:0"
+project_key = "your-non-production-poc-project"
+
+# Defaults: model_provider = "openai", openai_model_id = "gpt-4.1-mini".
+# To use Bedrock instead, uncomment both:
+# model_provider   = "bedrock"
+# bedrock_model_id = "us.anthropic.claude-sonnet-4-20250514-v1:0"

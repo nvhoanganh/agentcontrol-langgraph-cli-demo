@@ -5,7 +5,7 @@ import logging
 import os
 import sys
 
-from .adapters import Live, Offline
+from .adapters import Live, Offline, ProviderSetupError
 from .workflow import SAFE_REPLY, History, Route, build_graph
 
 
@@ -42,6 +42,9 @@ def chat(backend, trace=False):
         awaiting_confirmation = None
         try:
             result = graph.invoke({"question": question, "history": history})
+        except ProviderSetupError as exc:
+            print(f"Live setup: {exc}", file=sys.stderr)
+            continue
         except Exception as exc:
             print(f"Turn failed ({type(exc).__name__}).", file=sys.stderr)
             print(f"Assistant: {SAFE_REPLY}")
@@ -56,7 +59,7 @@ def chat(backend, trace=False):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--live", action="store_true", help="Use LaunchDarkly and Amazon Bedrock")
+    p.add_argument("--live", action="store_true", help="Use LaunchDarkly and the configured LLM provider")
     p.add_argument("--seller", default="demo-seller-001", help="Stable pseudonymous seller key")
     p.add_argument("--cohort", choices=("baseline", "pilot"), default="baseline")
     p.add_argument("--trace", action="store_true", help="Print routing/review and config/model identifiers")
@@ -65,8 +68,8 @@ def main(argv=None):
         logging.basicConfig(level=logging.INFO, format="%(message)s")
     sdk = os.environ.get("LAUNCHDARKLY_SDK_KEY")
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
-    if args.live and not (sdk and region):
-        p.error("--live needs LAUNCHDARKLY_SDK_KEY and AWS_REGION (or AWS_DEFAULT_REGION)")
+    if args.live and not sdk:
+        p.error("--live needs LAUNCHDARKLY_SDK_KEY")
     try:
         if args.live:
             backend = Live(sdk, region, args.seller, args.cohort, args.trace)

@@ -16,13 +16,26 @@ variable "project_key" {
   description = "Key of a dedicated non-production LaunchDarkly PoC project."
 }
 
+variable "model_provider" {
+  type        = string
+  description = "Model provider for all five demo variations. OpenAI requires no AWS account."
+  default     = "openai"
+  validation {
+    condition     = contains(["openai", "bedrock"], var.model_provider)
+    error_message = "Choose openai or bedrock."
+  }
+}
+
+variable "openai_model_id" {
+  type        = string
+  description = "OpenAI chat model with function calling."
+  default     = "gpt-4.1-mini"
+}
+
 variable "bedrock_model_id" {
   type        = string
-  description = "Converse-compatible Bedrock foundation model ID or inference profile available in your AWS region."
-  validation {
-    condition     = length(trimspace(var.bedrock_model_id)) > 0
-    error_message = "Choose the exact Bedrock model ID or inference profile for your sandbox."
-  }
+  description = "Required only for Bedrock. Use an accessible Converse model ID or inference profile."
+  default     = null
 }
 
 locals {
@@ -54,12 +67,20 @@ resource "launchdarkly_ai_config" "agent" {
   tags        = ["seller-demo"]
 }
 
-resource "launchdarkly_model_config" "bedrock" {
+resource "launchdarkly_model_config" "default" {
   project_key    = var.project_key
-  key            = "seller-demo-bedrock"
-  name           = "Seller Demo: Bedrock"
-  model_id       = var.bedrock_model_id
-  model_provider = "bedrock"
+  key            = "seller-demo-${var.model_provider}"
+  name           = "Seller Demo: ${var.model_provider == "openai" ? "OpenAI" : "Bedrock"}"
+  model_id       = var.model_provider == "openai" ? var.openai_model_id : var.bedrock_model_id
+  model_provider = var.model_provider
+
+  lifecycle {
+    create_before_destroy = true
+    precondition {
+      condition     = var.model_provider == "openai" ? length(trimspace(var.openai_model_id)) > 0 : try(length(trimspace(var.bedrock_model_id)) > 0, false)
+      error_message = "Set the model ID for the selected provider."
+    }
+  }
   params = jsonencode({
     temperature = 0
     maxTokens   = 600
@@ -107,7 +128,7 @@ resource "launchdarkly_ai_config_variation" "prompt" {
   config_key       = launchdarkly_ai_config.agent[each.value.agent].key
   key              = each.value.key
   name             = title(each.value.key)
-  model_config_key = launchdarkly_model_config.bedrock.key
+  model_config_key = launchdarkly_model_config.default.key
   state            = "published"
   # Both shipment variations get the same tool. Order analytics gets its
   # own tool. The orchestrator and reviewer get none.
@@ -137,4 +158,10 @@ output "agent_config_keys" {
 
 output "business_metric_key" {
   value = launchdarkly_metric.seller_support_resolved.key
+}
+
+# Upgrade existing Terraform state from the Bedrock-only demo.
+moved {
+  from = launchdarkly_model_config.bedrock
+  to   = launchdarkly_model_config.default
 }
