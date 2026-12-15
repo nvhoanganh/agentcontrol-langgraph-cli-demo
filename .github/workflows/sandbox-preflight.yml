@@ -1,0 +1,66 @@
+name: AgentControl sandbox preflight
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'nvhoanganh/agentcontrol-langgraph-cli-demo' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the demo project and SDK environment (read-only)
+        env:
+          LD_TOKEN: ${{ secrets.LAUNCHDARKLY_ACCESS_TOKEN }}
+          LD_SDK_KEY: ${{ secrets.LAUNCHDARKLY_SDK_KEY }}
+        run: |
+          python3 - <<'PY'
+          import hmac
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          token = os.environ["LD_TOKEN"]
+          sdk_key = os.environ["LD_SDK_KEY"]
+          if not token or not sdk_key:
+              raise SystemExit("Both LaunchDarkly Actions secrets are required.")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+
+          def get(path):
+              request = urllib.request.Request(
+                  "https://app.launchdarkly.com/api/v2/" + path,
+                  headers={"Authorization": token, "Accept": "application/json"},
+              )
+              try:
+                  with opener.open(request, timeout=15) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit(f"LaunchDarkly read failed (HTTP {exc.code}).") from None
+              except (ValueError, OSError):
+                  raise SystemExit("Could not read the LaunchDarkly response.") from None
+
+          project = get("projects/demo")
+          if project.get("key") != "demo":
+              raise SystemExit("Could not verify the exact demo project key.")
+          envs = get("projects/demo/environments?limit=100")
+          matches = [
+              env for env in envs.get("items", [])
+              if isinstance(env.get("apiKey"), str)
+              and hmac.compare_digest(env["apiKey"], sdk_key)
+          ]
+          if len(matches) != 1:
+              raise SystemExit("SDK key did not uniquely match a readable Demo environment.")
+          env = matches[0]
+          label = f"{env.get('key','')} {env.get('name','')}"
+          if env.get("critical") is not False or re.search(r"prod|live", label, re.I):
+              raise SystemExit("Refusing a critical, production, or unclassified environment.")
+          print("Verified: SDK key belongs to a non-critical environment in the Demo project.")
+          PY
